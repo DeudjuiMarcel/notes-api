@@ -1,0 +1,136 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api-stable
+  annotations:
+    kubernetes.io/chang-cause: "Version 1 de l'application"
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: notes-api-cn
+      track: stable
+  template:
+    metadata:
+      labels:
+        app: notes-api-cn
+        track: stable
+    spec:
+      containers:
+        - name: notes-api-stable
+          image: notes-api:v1
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+
+          resources:
+            limits:
+              memory: "512Mi"
+              cpu: "250m"
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+          ports:
+            - name: http
+              containerPort: 8080
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api-canary
+  annotations:
+    kubernetes.io/chang-cause: "Version 2 de l'application"
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: notes-api-cn
+      track: canary
+  template:
+    metadata:
+      labels:
+        app: notes-api-cn
+        track: canary
+    spec:
+      containers:
+        - name: notes-api-canary
+          image: notes-api:v2
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+
+          resources:
+            limits:
+              memory: "512Mi"
+              cpu: "250m"
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+          ports:
+            - name: http
+              containerPort: 8080
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api-stable
+spec:
+  selector:
+    app: notes-api-cn
+    track: stable
+  ports:
+    - port: 8080
+      targetPort: 8080
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api-canary
+spec:
+  selector:
+    app: notes-api-cn
+    track: canary
+  ports:
+    - port: 8080
+      targetPort: 8080
