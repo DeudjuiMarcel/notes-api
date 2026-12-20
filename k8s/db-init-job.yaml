@@ -1,0 +1,65 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-init
+spec:
+  ttlSecondsAfterFinished: 100
+  template:
+    spec:
+      initContainers:
+        - name: attendre-db
+          image: quay.io/sclorg/postgresql-15-c9s:latest
+          env:
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRESQL_USER
+          command:
+            [
+              "sh",
+              "-c",
+              "until pg_isready -h postgres -U $PGUSER; do sleep 3; done",
+            ]
+
+      containers:
+        - name: db-init
+          image: quay.io/sclorg/postgresql-15-c9s:latest
+
+          env:
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRESQL_USER
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRESQL_PASSWORD
+
+            - name: PGDATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRESQL_DATABASE
+          volumeMounts:
+            - name: init-db-sql
+              mountPath: /tmp
+
+          command:
+            [
+              "sh",
+              "-c",
+              "psql -h postgres -U $PGUSER -d $PGDATABASE -f /tmp/init.sql ",
+            ]
+
+      volumes:
+        - name: init-db-sql
+          configMap:
+            name: db-init-sql
+            items:
+              - key: init.sql
+                path: init.sql
+
+      restartPolicy: Never

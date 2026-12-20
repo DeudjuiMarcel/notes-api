@@ -1,0 +1,252 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  description: Clone un dépôt Git dans le workspace et renvoie le hash court du commit.
+  params:
+    - name: repo-url
+      type: string
+      description: URL du dépôt Git
+    - name: revision
+      type: string
+      default: main
+      description: Branche ou tag à cloner
+  workspaces:
+    - name: output
+      description: Dossier où le code est cloné
+  results:
+    - name: commit
+      description: Hash court du commit cloné (7 caractères)
+  steps:
+    - name: clone
+      image: registry.access.redhat.com/ubi9/nodejs-20
+      env:
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        DEST="$(workspaces.output.path)"
+
+        # Vider le workspace (fichiers cachés compris) : il peut contenir un ancien clone
+        find "$DEST" -mindepth 1 -delete
+
+        # Le volume n'appartient pas à l'UID aléatoire du pod (OKD) :
+        # sans cette ligne, git refuse d'y travailler ("dubious ownership")
+        git config --global --add safe.directory "$DEST"
+
+        echo "== Clone de $(params.repo-url) (révision $(params.revision))"
+        git clone --depth 1 --branch "$(params.revision)" "$(params.repo-url)" "$DEST"
+
+        cd "$DEST"
+        COMMIT=$(git rev-parse --short=7 HEAD)
+        echo "== Commit : $COMMIT"
+        git log -1 --format='   %an : %s'
+
+        # Un result est un fichier : Tekton lit son contenu à la fin de la Task
+        echo -n "$COMMIT" > "$(results.commit.path)"
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-image
+spec:
+  description: Construit l'image avec Buildah et la pousse dans le registre interne (tag du commit + latest).
+  params:
+    - name: image
+      type: string
+      description: Image sans tag, ex. image-registry.openshift-image-registry.svc:5000/mon-ns/notes-api
+    - name: tag
+      type: string
+      description: Tag principal (le hash du commit)
+    - name: dockerfile
+      type: string
+      default: ./Dockerfile
+      description: Chemin du Dockerfile dans le workspace
+  workspaces:
+    - name: source
+      description: Code cloné par git-clone
+  results:
+    - name: image-url
+      description: Image poussée, avec le tag du commit
+  steps:
+    - name: build-and-push
+      image: quay.io/buildah/stable:latest
+      workingDir: $(workspaces.source.path)
+      securityContext:
+        runAsUser: 0
+        capabilities:
+          add: ["SETFCAP"]
+      volumeMounts:
+        - name: varlibcontainers
+          mountPath: /var/lib/containers
+        - name: vartmp
+          mountPath: /var/tmp
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        IMAGE="$(params.image)"
+        TAG="$(params.tag)"
+        SA=/var/run/secrets/kubernetes.io/serviceaccount
+
+        # Le registre interne a un certificat signé par la CA de service du cluster
+        mkdir -p /tmp/certs
+        cp "$SA/service-ca.crt" /tmp/certs/ca.crt
+
+        # Le token du ServiceAccount "pipeline" sert de mot de passe pour pousser
+        CREDS="pipeline:$(cat "$SA/token")"
+
+        echo "== Build de $IMAGE:$TAG"
+        buildah --storage-driver=vfs build --format=docker \
+          -f "$(params.dockerfile)" -t "$IMAGE:$TAG" .
+
+        buildah --storage-driver=vfs tag "$IMAGE:$TAG" "$IMAGE:latest"
+
+        for T in "$TAG" latest; do
+          echo "== Push de $IMAGE:$T"
+          buildah --storage-driver=vfs push \
+            --cert-dir /tmp/certs --creds "$CREDS" \
+            "$IMAGE:$T" "docker://$IMAGE:$T"
+        done
+
+        echo -n "$IMAGE:$TAG" > "$(results.image-url.path)"
+  volumes:
+    - name: varlibcontainers
+      emptyDir: {}
+    - name: vartmp
+      emptyDir: {}
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: deploy-api
+spec:
+  description: Applique le Service et le Deployment avec l'image du commit, puis attend la fin du rollout.
+  params:
+    - name: image
+      type: string
+      description: Image à déployer (avec son tag)
+    - name: commit
+      type: string
+      description: Hash du commit, pour change-cause
+    - name: deployment-name
+      type: string
+      default: notes-api
+    - name: container-name
+      type: string
+      default: notes-api
+      description: Nom du conteneur dans k8s/deployment.yaml
+  workspaces:
+    - name: source
+      description: Code cloné, qui contient k8s/service.yaml et k8s/deployment.yaml
+  steps:
+    - name: deploy
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        DEPLOY="$(params.deployment-name)"
+        IMAGE="$(params.image)"
+
+        echo "== Service"
+        oc apply -f k8s/service.yaml
+
+        # On remplace l'image et on ajoute change-cause SANS modifier le fichier,
+        # puis on applique le tout en une seule fois
+        echo "== Deployment $DEPLOY avec $IMAGE"
+        oc set image --local -f k8s/deployment.yaml "$(params.container-name)=$IMAGE" -o yaml \
+          | oc annotate --local -f - --overwrite \
+              kubernetes.io/change-cause="commit $(params.commit) : $IMAGE" -o yaml \
+          | oc apply -f -
+
+        echo "== Attente du rollout"
+        oc rollout status "deployment/$DEPLOY" --timeout=180s
+        oc rollout history "deployment/$DEPLOY" | tail -3
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: smoke-test
+spec:
+  description: Vérifie que /, /ready et /candidats répondent 200.
+  params:
+    - name: base-url
+      type: string
+      default: http://notes-api:8080
+  steps:
+    - name: tester
+      image: registry.access.redhat.com/ubi9/nodejs-20
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        BASE_URL="$(params.base-url)"
+
+        for P in / /ready /candidats; do
+          OK=false
+          for i in $(seq 1 10); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+                     --connect-timeout 5 --max-time 10 "$BASE_URL$P" || true)
+            if [ "$CODE" = "200" ]; then OK=true; break; fi
+            echo "   $P : $CODE (tentative $i/10)"
+            sleep 3
+          done
+          if [ "$OK" != true ]; then
+            echo "== ÉCHEC : $BASE_URL$P ne répond pas 200"
+            exit 1
+          fi
+          echo "== $P : 200"
+        done
+
+        echo "== Tests OK"
+
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rollback-if-failed
+spec:
+  description: Revient à la révision précédente si le déploiement ou le smoke-test a échoué.
+  params:
+    - name: deployment-name
+      type: string
+      default: notes-api
+    - name: deploy-status
+      type: string
+      description: Succeeded, Failed ou None
+    - name: smoke-status
+      type: string
+      description: Succeeded, Failed ou None
+  steps:
+    - name: rollback
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      env:
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        DEPLOY="$(params.deployment-name)"
+        DS="$(params.deploy-status)"
+        SS="$(params.smoke-status)"
+        echo "== Statuts : deploy=$DS, smoke-test=$SS"
+
+        if [ "$DS" = "Failed" ] || [ "$SS" = "Failed" ]; then
+          echo "== Échec détecté : retour à la révision précédente"
+          if oc rollout undo "deployment/$DEPLOY"; then
+            oc rollout status "deployment/$DEPLOY" --timeout=180s
+            echo "== Rollback OK"
+          else
+            echo "== Aucune révision précédente : rollback impossible"
+            exit 1
+          fi
+        else
+          echo "== Rien à annuler"
+        fi
+---

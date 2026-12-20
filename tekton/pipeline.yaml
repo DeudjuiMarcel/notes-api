@@ -1,0 +1,95 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: notes-api-pipeline
+spec:
+  params:
+    - name: repo-url
+      type: string
+      default: https://github.com/DeudjuiMarcel/notes-api.git
+    - name: revision
+      type: string
+      default: main
+    - name: image-name
+      type: string
+      default: notes-api
+    - name: deploy
+      type: string
+      default: "true"
+  workspaces:
+    - name: source
+
+  tasks:
+    # 1. Récupérer le code
+    - name: clone
+      taskRef:
+        name: git-clone
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: source
+
+    # 2. Construire et pousser l'image, taguée avec le commit
+    - name: build
+      runAfter: [clone]
+      taskRef:
+        name: build-image
+      params:
+        - name: image
+          value: image-registry.openshift-image-registry.svc:5000/$(context.pipelineRun.namespace)/$(params.image-name)
+        - name: tag
+          value: $(tasks.clone.results.commit)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # 3. Déployer cette image, seulement si deploy == "true"
+    - name: deploy
+      runAfter: [build]
+      when:
+        - input: $(params.deploy)
+          operator: in
+          values: ["true"]
+      taskRef:
+        name: deploy-api
+      params:
+        - name: image
+          value: $(tasks.build.results.image-url)
+        - name: commit
+          value: $(tasks.clone.results.commit)
+      workspaces:
+        - name: source
+          workspace: source
+
+    # 4. Vérifier l'application déployée, seulement si deploy == "true"
+    - name: smoke-test
+      runAfter: [deploy]
+      when:
+        - input: $(params.deploy)
+          operator: in
+          values: ["true"]
+      taskRef:
+        name: smoke-test
+
+  # 5. Toujours exécutée à la fin, que le pipeline ait réussi ou échoué
+  finally:
+    - name: rollback
+      taskRef:
+        name: rollback-if-failed
+      params:
+        - name: deployment-name
+          value: notes-api
+        - name: deploy-status
+          value: $(tasks.deploy.status)
+        - name: smoke-status
+          value: $(tasks.smoke-test.status)
+
+  results:
+    - name: commit
+      value: $(tasks.clone.results.commit)
+    - name: image
+      value: $(tasks.build.results.image-url)
