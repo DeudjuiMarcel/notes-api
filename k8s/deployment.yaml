@@ -28,11 +28,11 @@ spec:
 
           resources:
             limits:
-              memory: "128Mi"
-              cpu: "500m"
+              memory: "512Mi"
+              cpu: "250m"
             requests:
               memory: "128Mi"
-              cpu: "200m"
+              cpu: "100m"
           ports:
             - name: http
               containerPort: 8080
