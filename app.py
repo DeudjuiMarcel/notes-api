@@ -119,7 +119,7 @@ def candidats():
     rows = query("""
         SELECT c.id, c.nom, c.prenom, c.email,
                COUNT(n.id) AS nb_notes, ROUND(AVG(n.note), 2) AS moyenne
-        FROM candidatz c
+        FROM candidats c
         LEFT JOIN notes n ON n.candidat_id = c.id
         GROUP BY c.id
         ORDER BY c.nom, c.prenom
