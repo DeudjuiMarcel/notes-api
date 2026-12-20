@@ -9,7 +9,7 @@ import psycopg2.extras
 from flask import Flask, Response, g, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
-VERSION = "v1.1"
+VERSION = "v2"
 MODULES = ["Docker", "Kubernetes", "OpenShift", "Tekton", "Monitoring"]
 
 app = Flask(__name__)
@@ -52,14 +52,29 @@ def to_float(value):
     return float(value) if value is not None else None
 
 
+def mention(moyenne):
+    if moyenne is None:
+        return None
+    if moyenne >= 16:
+        return "Très bien"
+    if moyenne >= 14:
+        return "Bien"
+    if moyenne >= 12:
+        return "Assez bien"
+    if moyenne >= 10:
+        return "Passable"
+    return "Ajourné"
+
 def format_candidat(row):
+    moyenne = to_float(row["moyenne"])
     return {
         "id": row["id"],
         "nom": row["nom"],
         "prenom": row["prenom"],
         "email": row["email"],
         "nb_notes": row["nb_notes"],
-        "moyenne": to_float(row["moyenne"]),
+        "moyenne": moyenne,
+        "mention": mention(moyenne),
     }
 
 
@@ -168,3 +183,28 @@ def ajouter_note():
     NOTES_SAVED.inc()
     return jsonify(id=row["id"], candidat_id=row["candidat_id"],
                    module=row["module"], note=to_float(row["note"])), 201
+
+
+# 4) Ajouter ce nouvel endpoint à la fin du fichier
+@app.get("/stats")
+def stats():
+    globales = query("""
+        SELECT COUNT(DISTINCT candidat_id) AS nb_candidats_notes,
+               COUNT(*) AS nb_notes, ROUND(AVG(note), 2) AS moyenne_generale
+        FROM notes
+    """)[0]
+    par_module = query("""
+        SELECT module, COUNT(*) AS nb_notes, ROUND(AVG(note), 2) AS moyenne,
+               MIN(note) AS min, MAX(note) AS max
+        FROM notes GROUP BY module ORDER BY module
+    """)
+    return jsonify(
+        version=VERSION,
+        nb_candidats_notes=globales["nb_candidats_notes"],
+        nb_notes=globales["nb_notes"],
+        moyenne_generale=to_float(globales["moyenne_generale"]),
+        par_module=[{"module": m["module"], "nb_notes": m["nb_notes"],
+                     "moyenne": to_float(m["moyenne"]),
+                     "min": to_float(m["min"]), "max": to_float(m["max"])}
+                    for m in par_module],
+    )
