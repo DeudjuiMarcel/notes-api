@@ -9,7 +9,7 @@ import psycopg2.extras
 from flask import Flask, Response, g, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
-VERSION = "v1"
+VERSION = "v1.1"
 MODULES = ["Docker", "Kubernetes", "OpenShift", "Tekton", "Monitoring"]
 
 app = Flask(__name__)
