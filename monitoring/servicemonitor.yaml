@@ -1,0 +1,16 @@
+# 8.1 — Collecte des métriques de l'API
+# Prometheus (monitoring des projets utilisateurs) lit ce ServiceMonitor,
+# trouve le Service qui porte le label metrics: notes-api,
+# puis appelle /metrics sur chacun des pods derrière ce Service, toutes les 15 s.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: notes-api
+spec:
+  selector:
+    matchLabels:
+      metrics: notes-api # label à porter par le SERVICE (pas par les pods)
+  endpoints:
+    - port: http # NOM du port dans le Service (pas son numéro)
+      path: /metrics
+      interval: 15s

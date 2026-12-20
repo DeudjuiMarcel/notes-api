@@ -4,10 +4,10 @@ metadata:
   name: notes-api
   labels:
     metrics: notes-api
-    app: notes-api
 spec:
   selector:
     app: notes-api
   ports:
-    - port: 8080
+    - name: http
+      port: 8080
       targetPort: 8080
