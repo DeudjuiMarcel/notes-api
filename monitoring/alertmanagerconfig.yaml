@@ -1,0 +1,41 @@
+# 8.3 — Les notifications
+# Aucune URL Slack ni identifiant SMTP ici : Alertmanager les prend dans sa
+# configuration globale. On ne décrit que le routage et le format des messages.
+apiVersion: monitoring.coreos.com/v1beta1
+kind: AlertmanagerConfig
+metadata:
+  name: notes-api-notifications
+spec:
+  route:
+    receiver: slack # par défaut : toutes les alertes vont sur Slack
+    groupBy: [alertname]
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 4h
+    routes:
+      - receiver: slack-et-mail # les alertes critical : Slack ET mail
+        matchers:
+          - name: severity
+            value: critical
+            matchType: "="
+
+  receivers:
+    - name: slack
+      slackConfigs:
+        - channel: "#alert-ocp"
+          sendResolved: true # notifier aussi la résolution
+          title: "[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} - {{ .CommonLabels.namespace }}"
+          text: '{{ range .Alerts }}{{ .Annotations.description }}{{ "\n" }}{{ end }}'
+
+    - name: slack-et-mail
+      slackConfigs:
+        - channel: "#alert-ocp"
+          sendResolved: true
+          title: "[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} - {{ .CommonLabels.namespace }}"
+          text: '{{ range .Alerts }}{{ .Annotations.description }}{{ "\n" }}{{ end }}'
+      emailConfigs:
+        - to: marceldeudjui@gmail.com
+          sendResolved: true
+          headers:
+            - key: Subject
+              value: "[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} - {{ .CommonLabels.namespace }}"

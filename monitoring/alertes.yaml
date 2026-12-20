@@ -1,0 +1,90 @@
+# Les règles d'un PrometheusRule placé dans un projet utilisateur ne voient que
+# les métriques de ce namespace : inutile d'y écrire le namespace.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: notes-api-alertes
+spec:
+  groups:
+    # --- Disponibilité de l'API (métriques kube-state-metrics) ---
+    - name: notes-api.disponibilite
+      rules:
+        - alert: NotesApiIndisponible
+          expr: kube_deployment_status_replicas_available{deployment="notes-api"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "notes-api est indisponible"
+            description: "Aucun pod disponible pour le Deployment notes-api depuis 1 minute."
+
+        - alert: NotesApiDegradee
+          expr: |
+            kube_deployment_status_replicas_available{deployment="notes-api"}
+              < kube_deployment_spec_replicas{deployment="notes-api"}
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "notes-api fonctionne en mode dégradé"
+            description: "{{ $value }} pod(s) disponible(s), moins que le nombre demandé, depuis 3 minutes."
+
+        - alert: NotesApiRedemarrages
+          expr: increase(kube_pod_container_status_restarts_total{container="notes-api"}[5m]) > 2
+          labels:
+            severity: warning
+          annotations:
+            summary: "Le conteneur notes-api redémarre en boucle"
+            description: "Le pod {{ $labels.pod }} a redémarré {{ $value | humanize }} fois en 5 minutes."
+
+    # --- Base de données ---
+    - name: notes-api.postgres
+      rules:
+        - alert: PostgresArrete
+          expr: kube_statefulset_status_replicas_ready{statefulset="postgres"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "PostgreSQL est arrêté"
+            description: "Aucun replica prêt pour le StatefulSet postgres depuis 1 minute."
+
+        - alert: PostgresDisquePresquePlein
+          expr: |
+            kubelet_volume_stats_used_bytes{persistentvolumeclaim="data-postgres-0"}
+              / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="data-postgres-0"}
+              > 0.80
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Le volume de PostgreSQL est presque plein"
+            description: "Le volume data-postgres-0 est rempli à {{ $value | humanizePercentage }}."
+
+    # --- Qualité de service (métriques exposées par l'API sur /metrics) ---
+    # À ADAPTER : noms et labels exacts visibles sur /metrics
+    - name: notes-api.qualite
+      rules:
+        - alert: NotesApiErreurs5xx
+          expr: |
+            sum(rate(notes_api_requests_total{status=~"5.."}[2m]))
+              / sum(rate(notes_api_requests_total[2m]))
+              > 0.05
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Trop d'erreurs 5xx sur notes-api"
+            description: "{{ $value | humanizePercentage }} des réponses sont des erreurs 5xx sur les 2 dernières minutes."
+
+        - alert: NotesApiLente
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(notes_api_request_duration_seconds_bucket[5m]))
+            ) > 1
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "notes-api répond lentement"
+            description: "Le p95 du temps de réponse est de {{ $value | humanizeDuration }} sur 5 minutes."
